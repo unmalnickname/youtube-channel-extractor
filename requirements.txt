@@ -1,0 +1,8 @@
+# Core dependencies
+scrapetube>=2.5.1
+
+# Optional (for enhanced metadata)
+yt-dlp>=2023.1.1
+
+# Development
+pytest>=7.0.0

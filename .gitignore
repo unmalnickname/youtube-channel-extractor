@@ -1,0 +1,11 @@
+.DS_Store
+venv/
+__pycache__/
+*.pyc
+.env
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+*.json
+!package.json
