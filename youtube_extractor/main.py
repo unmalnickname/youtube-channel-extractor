@@ -22,10 +22,118 @@ class VideoMetadata:
     view_count: Optional[int] = None
     duration: Optional[int] = None
     description_snippet: Optional[str] = None
+    transcript: Optional[str] = None
 
     def to_dict(self) -> dict:
         """Convert to dictionary."""
         return asdict(self)
+
+
+def get_transcript(video_id: str, verbose: bool = False) -> Optional[str]:
+    """
+    Extract transcript/captions from a YouTube video.
+
+    Args:
+        video_id: YouTube video ID
+        verbose: Print progress information
+
+    Returns:
+        Transcript text or None if unavailable
+    """
+    try:
+        import yt_dlp
+    except ImportError:
+        if verbose:
+            print("yt-dlp not installed, skipping transcript")
+        return None
+
+    url = f"https://www.youtube.com/watch?v={video_id}"
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": ["en"],
+        "skip_download": True,
+    }
+
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+
+            # Try to get manual subtitles first, then auto-generated
+            subtitles = info.get("subtitles", {})
+            auto_captions = info.get("automatic_captions", {})
+
+            # Prefer manual English subtitles
+            sub_info = None
+            if "en" in subtitles:
+                sub_info = subtitles["en"]
+            elif "en" in auto_captions:
+                sub_info = auto_captions["en"]
+
+            if not sub_info:
+                if verbose:
+                    print(f"  No English captions for {video_id}")
+                return None
+
+            # Find a text format (json3, vtt, or srv1)
+            sub_url = None
+            for fmt in sub_info:
+                if fmt.get("ext") in ["json3", "vtt", "srv1"]:
+                    sub_url = fmt.get("url")
+                    sub_ext = fmt.get("ext")
+                    break
+
+            if not sub_url:
+                return None
+
+            # Download and parse the subtitles
+            import urllib.request
+
+            with urllib.request.urlopen(sub_url, timeout=30) as response:
+                sub_content = response.read().decode("utf-8")
+
+            # Parse based on format
+            if sub_ext == "json3":
+                import json as json_module
+
+                sub_data = json_module.loads(sub_content)
+                events = sub_data.get("events", [])
+                lines = []
+                for event in events:
+                    segs = event.get("segs", [])
+                    for seg in segs:
+                        text = seg.get("utf8", "").strip()
+                        if text and text != "\n":
+                            lines.append(text)
+                return " ".join(lines)
+            else:
+                # VTT/SRV format - extract text lines
+                lines = []
+                for line in sub_content.split("\n"):
+                    line = line.strip()
+                    # Skip timestamps, headers, and empty lines
+                    if (
+                        not line
+                        or "-->" in line
+                        or line.startswith("WEBVTT")
+                        or line.startswith("Kind:")
+                        or line.startswith("Language:")
+                        or line.isdigit()
+                    ):
+                        continue
+                    # Remove HTML tags
+                    clean_line = re.sub(r"<[^>]+>", "", line)
+                    if clean_line:
+                        lines.append(clean_line)
+                return " ".join(lines)
+
+    except Exception as e:
+        if verbose:
+            print(f"  Failed to get transcript for {video_id}: {e}")
+        return None
 
 
 def parse_channel(channel_input: str) -> str:
@@ -84,7 +192,10 @@ def parse_channel(channel_input: str) -> str:
 
 
 def get_videos(
-    channel: str, limit: Optional[int] = None, verbose: bool = False
+    channel: str,
+    limit: Optional[int] = None,
+    verbose: bool = False,
+    fetch_transcripts: bool = False,
 ) -> List[VideoMetadata]:
     """
     Fetch videos from a YouTube channel.
@@ -195,6 +306,13 @@ def get_videos(
                 if runs:
                     description_snippet = runs[0].get("text", "")
 
+            # Fetch transcript if requested
+            transcript = None
+            if fetch_transcripts:
+                if verbose:
+                    print(f"  Fetching transcript for: {title}")
+                transcript = get_transcript(video_id, verbose=verbose)
+
             metadata = VideoMetadata(
                 video_id=video_id,
                 title=title,
@@ -203,6 +321,7 @@ def get_videos(
                 view_count=view_count,
                 duration=duration,
                 description_snippet=description_snippet,
+                transcript=transcript,
             )
             videos.append(metadata)
             count += 1
@@ -298,11 +417,22 @@ Examples:
         action="store_true",
         help="Print progress information",
     )
+    parser.add_argument(
+        "-t",
+        "--transcript",
+        action="store_true",
+        help="Fetch video transcripts/captions",
+    )
 
     args = parser.parse_args()
 
     try:
-        videos = get_videos(args.channel, limit=args.limit, verbose=args.verbose)
+        videos = get_videos(
+            args.channel,
+            limit=args.limit,
+            verbose=args.verbose,
+            fetch_transcripts=args.transcript,
+        )
 
         if not videos:
             print("No videos found", file=sys.stderr)
